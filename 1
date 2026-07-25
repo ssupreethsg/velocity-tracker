@@ -1,0 +1,108 @@
+// --- Configuration ---
+const int trigPin = 9;
+const int echoPin = 10;
+const float speedOfSound = 0.0343;   // cm/us
+
+// --- Alpha-Beta Tuning ---
+const float alpha = 0.6; // Position correction weight (0.0 to 1.0)
+const float beta = 0.2;  // Velocity correction weight (0.0 to 1.0)
+const float displayNoiseGate = 1.5; // cm/s
+
+// --- State Variables ---
+long duration;
+float estimatedDist = 0;
+float estimatedVel = 0;
+
+unsigned long lastPingTime = 0;   
+unsigned long lastValidTime = 0;
+bool isFirstReading = true;
+
+void setup() {
+  pinMode(trigPin, OUTPUT);
+  pinMode(echoPin, INPUT);
+  
+  Serial.begin(9600);
+  Serial.println("Kinematic Radar Initialized...");
+  Serial.println("--------------------------------");
+}
+
+void loop() {
+  unsigned long currentTime = millis();
+
+  // --- HARDWARE TIMER (Strict 50ms Ping Interval) ---
+  if (currentTime - lastPingTime < 50) return;
+  lastPingTime = currentTime;
+
+  // --- TRIGGER PULSE ---
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+
+  // --- READ SENSOR ---
+  duration = pulseIn(echoPin, HIGH, 30000);
+  if (duration == 0) return;
+
+  float rawDist = (duration * speedOfSound) / 2.0;
+  if (rawDist < 5.0 || rawDist > 200.0) return;
+
+  // --- FIRST FRAME INITIALIZATION ---
+  if (isFirstReading) {
+    estimatedDist = rawDist;
+    estimatedVel = 0;
+    lastValidTime = currentTime;
+    isFirstReading = false;
+    return;
+  }
+
+  // --- DELTA TIME ---
+  float deltaTime = (currentTime - lastValidTime) / 1000.0;
+  if (deltaTime <= 0) return;
+
+  // --- ALPHA-BETA FILTER (Kinematic Physics) ---
+  
+  // 1. Prediction Step
+  float predictedDist = estimatedDist + (estimatedVel * deltaTime);
+  
+  // 2. Error Calculation
+  float residual = rawDist - predictedDist;
+
+  // 3. Correction Step
+  estimatedDist = predictedDist + (alpha * residual);
+  estimatedVel = estimatedVel + ((beta * residual) / deltaTime);
+
+  // --- DISPLAY LOGIC (Protecting the visual output) ---
+  float displayVel = estimatedVel;
+  
+  if (abs(displayVel) < displayNoiseGate) {
+    displayVel = 0; // Hide micro-fluctuations from the screen
+  }
+
+  // Clamp screen spikes
+  if (displayVel > 200) displayVel = 200;
+  if (displayVel < -200) displayVel = -200;
+
+  // --- STATUS STRING ---
+  String status;
+  if (displayVel < -10) {
+    status = "🚨 FAST APPROACH";
+  } else if (displayVel < -3) {
+    status = "⚠ Slow Approach";
+  } else if (displayVel > 3) {
+    status = "↩ Receding";
+  } else {
+    status = "✔ Stable";
+  }
+
+  // --- PRINT DASHBOARD ---
+  Serial.print("Dist: ");
+  Serial.print(estimatedDist, 1);
+  Serial.print(" cm | Vel: ");
+  Serial.print(displayVel, 1);
+  Serial.print(" cm/s | ");
+  Serial.println(status);
+
+  // --- UPDATE TIMERS ---
+  lastValidTime = currentTime;
+}
